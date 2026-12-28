@@ -344,6 +344,62 @@ func TestProactiveModelCanStaySilent(t *testing.T) {
 	}
 }
 
+func TestProactiveStaffSilence(t *testing.T) {
+	h := newHarness(t, func(req llm.Request) string {
+		if strings.Contains(req.System, "分诊员") {
+			return `{"answer":true}`
+		}
+		return "请查看控制台。"
+	})
+	ctx := context.Background()
+	chat := store.ChatRef{Channel: channel.QQBot, ChatType: channel.ChatGroup, ChatID: "G1"}
+	key := proactiveCursorPrefix + chat.Key()
+	cfg := h.cfg
+	cfg.Proactive.Enabled = true
+	cfg.Proactive.MaxPerScan = 1
+	now := time.Now().Truncate(time.Second)
+	if err := h.st.SetCursor(ctx, key, now.Add(-20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	h.groupMsg(t, "A", "member", "旧问题", "old", now.Add(-14*time.Minute))
+	h.groupMsg(t, "M", "admin", "我来查", "staff", now.Add(-13*time.Minute))
+	h.groupMsg(t, "A", "member", "还是报错", "followup", now.Add(-12*time.Minute))
+	h.groupMsg(t, "O", "owner", "请发截图", "owner", now.Add(-10*time.Minute))
+	h.groupMsg(t, "B", "member", "我也想问", "other", now.Add(-7*time.Minute))
+	h.groupMsg(t, "A", "member", "[图片]", "image", now.Add(-6*time.Minute))
+	// 第一次扫描只看到静默期内的消息，即使扫描时静默早已结束也不能补答。
+	cfg.Proactive.SilenceSec = 330
+	if err := h.o.proactiveChat(ctx, cfg, chat); err != nil {
+		t.Fatal(err)
+	}
+	cursor, ok, err := h.st.Cursor(ctx, key)
+	if err != nil || !ok || cursor.Before(now.Add(-330*time.Second)) || len(h.llm.reqs) != 0 || len(h.ad.texts()) != 0 {
+		t.Fatalf("被过滤的消息应推进游标且不调用模型：cursor=%v err=%v calls=%d", cursor, err, len(h.llm.reqs))
+	}
+
+	// 模拟扫描积压，旧问题和静默到期时的新问题在同一批中。仅新问题可以进入聚合。
+	if err := h.st.SetCursor(ctx, key, now.Add(-20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Proactive.SilenceSec = 180
+	h.groupMsg(t, "A", "member", "新问题", "new", now.Add(-5*time.Minute))
+	if err := h.o.proactiveChat(ctx, cfg, chat); err != nil {
+		t.Fatal(err)
+	}
+	replies, err := h.st.ListProactiveReplies(ctx, 10)
+	if err != nil || len(replies) != 1 || replies[0].Question != "新问题" || h.llm.count("分诊员") != 1 {
+		t.Fatalf("仅应补答静默到期后的新问题：%+v err=%v", replies, err)
+	}
+
+	// 管理员静默只限制主动补位，普通用户在同群明确点名仍会得到回答。
+	h.groupMsg(t, "M", "admin", "继续排查", "staff2", time.Now())
+	h.o.Handle(groupInbound("direct", "B", "怎么充值", true))
+	h.waitWorker(t)
+	if len(h.ad.texts()) != 2 || h.ad.sent[1].ReplyTo != "direct" {
+		t.Fatalf("明确点名应正常回答：%+v", h.ad.sent)
+	}
+}
+
 func TestProactiveStaffIntervenesDuringRun(t *testing.T) {
 	var h *harness
 	h = newHarness(t, func(req llm.Request) string {

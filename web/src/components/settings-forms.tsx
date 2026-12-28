@@ -425,9 +425,12 @@ export function ProactiveForm({ value, onChange }: FormProps<ProactiveSettings>)
         checked={value.enabled}
         onChange={(enabled) => set({ enabled })}
       />
-      <div className="grid gap-5 sm:grid-cols-3">
+      <div className="grid gap-5 sm:grid-cols-2">
         <Field label="静默阈值（秒）" hint="默认 180 秒无人应答才主动补位。需即时补位可填几秒。">
           <NumberInput value={value.silenceSec} onChange={(n) => set({ silenceSec: n })} />
+        </Field>
+        <Field label="管理员发言后静默（秒）" htmlFor="staff-silence" hint="群主或管理员每次发言后，全群暂停主动回复，默认 300 秒，填 0 关闭。期间的消息不补答，@ 机器人仍会响应。">
+          <NumberInput id="staff-silence" value={value.staffSilenceSec} onChange={(n) => set({ staffSilenceSec: n })} />
         </Field>
         <Field label="扫描间隔（秒）" hint="默认 60 秒，最小 1 秒。">
           <NumberInput value={value.scanSec} onChange={(n) => set({ scanSec: n })} />

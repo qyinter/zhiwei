@@ -80,6 +80,7 @@ export interface ModerationSettings {
 export interface ProactiveSettings {
   enabled: boolean
   silenceSec: number
+  staffSilenceSec: number
   scanSec: number
   maxPerScan: number
 }

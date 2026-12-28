@@ -16,7 +16,7 @@
 <tbody>
 <tr><td>文档编号</td><td>FA-DD-008</td></tr>
 <tr><td>文档名称</td><td>群运营（群消息时间线 / 主动回复 / 入群欢迎 / 入群审核 / 按群设置 / 问题排行）详细设计书</td></tr>
-<tr><td>版本</td><td>0.3</td></tr>
+<tr><td>版本</td><td>0.11</td></tr>
 <tr><td>作成日</td><td>2026-10-24</td></tr>
 <tr><td>对应实现</td><td><code>server/internal/agent/{proactive,groupops,topics,llmjson}.go</code>、<code>server/internal/settings/settings.go</code>（GroupPolicy / *On / Any*）、<code>server/internal/store/topics.go</code>、<code>server/internal/httpapi/topics.go</code>、<code>server/internal/agent/orchestrator.go</code>（Handle / bufferGroupMessage）、<code>server/internal/store/groupops.go</code>、<code>server/internal/httpapi/groupops.go</code>、<code>server/internal/channel/qqbot/qqbot.go</code>（dispatchMember / ReviewJoin）、<code>server/internal/channel/telegram/telegram.go</code>（memberJoins / role）、<code>web/src/app/admin/{proactive,join-requests,groups,topics}/page.tsx</code>、测试 <code>flows_db_test.go</code>、<code>groupops_test.go</code>、<code>store_db_test.go</code></td></tr>
 </tbody>
@@ -35,6 +35,7 @@
 <tr><td>0.8</td><td>2026-12-20</td><td>主动分诊结合技能目录判断客服是否值得介入</td></tr>
 <tr><td>0.9</td><td>2026-12-20</td><td>发送主动回复前复查人工介入和回复状态</td></tr>
 <tr><td>0.10</td><td>2026-12-22</td><td>全体提醒按普通群消息记录和扫描</td></tr>
+<tr><td>0.11</td><td>2026-12-28</td><td>管理员发言后暂停全群主动补位，按消息时间过滤，静默期内的消息不补答。</td></tr>
 </tbody>
 </table>
 <hr>
@@ -114,7 +115,8 @@
   C --&gt;|是| K{有游标}
   K --&gt;|否 冷启动| S0[游标 = now − silence，不补积压]
   K --&gt;|是| R[取 游标, now − silence 内普通群友未 @ 消息]
-  R --&gt; G[按人聚合 代表 = 最后一条]
+  R --&gt; F[排除管理员介入前和静默期内的消息]
+  F --&gt; G[按人聚合 代表 = 最后一条]
   G --&gt; G1{闸 1 抑制}
   G1 --&gt;|管理员之后发过言 / 人工接待中 / 主流程已回复| X2[跳过此人]
   G1 --&gt;|通过| G2{闸 2 可答性判断}
@@ -128,6 +130,7 @@
 <li>S-00 全局开启或任一群单独开启时循环才扫描；逐群只处理 <code>ProactiveOn</code> 为真的群（4.6）。</li>
 <li>S-01 <code>until = now − 该群静默阈值</code>（<code>ProactiveSilence</code>：群策略 silenceSec 优先，否则全局）；无游标（群第一次被扫描）→ 游标设为 until 后结束（上线前的积压一律不补）；<code>until ≤ 游标</code> → 结束。</li>
 <li>S-02 候选：<code>(游标, until]</code> 内 <code>role NOT IN (owner, admin) AND NOT mentioned</code> 的消息，按时间正序。</li>
+<li>聚合前按渠道、聊天类型和群 ID 查询时间线中最近的群主或管理员发言。开启管理员静默时，只保留发言时间不早于「最后一次管理员发言时间 + staffSilenceSec」的候选。管理员发言可早于游标或晚于 until。每次发言重新计时，到期后不补答期间的消息；过滤不占名额，不调用模型，正常推进游标，查询失败时保留游标。明确点名的问答不受影响。设为 0 时跳过此过滤，仍执行分诊前和发送前的检查。</li>
 <li>S-03 按 user_id 聚合：同一人连发的多条以换行拼成一个问题，代表消息为其最后一条（回复引用它、提问时间取它）。</li>
 <li>S-04 闸 1 抑制：提问后群主 / 管理员发过言；该用户会话处于人工接待；该用户会话在提问后已有机器人或人工回复（主流程已答）。</li>
 <li>S-05 闸 2 分诊（30 秒超时，失败按静默处理）。结合群背景和启用技能目录，仅输出 <code>{"answer": true|false}</code>。明确的产品求助、能提供排查指引的故障反馈可放行。闲聊、群友对话、已有解答、纯抱怨、等待和意图不明时静默。</li>
@@ -272,6 +275,7 @@
 <tr><td>409</td><td>该处置已恢复过</td></tr>
 <tr><td>502</td><td>解除限制失败：{渠道错误}</td></tr>
 <tr><td>400</td><td>主动回复静默阈值需在 0~86400 秒之间</td></tr>
+<tr><td>400</td><td>管理员发言后静默时长需在 0~86400 秒之间</td></tr>
 <tr><td>400</td><td>主动回复扫描间隔需在 1~3600 秒之间</td></tr>
 <tr><td>400</td><td>主动回复单次最多补位数需在 1~20 之间</td></tr>
 <tr><td>400</td><td>按群设置的群标识「{chat}」格式不对，应为 渠道:群ID（如 qqbot:ABCDEF）</td></tr>
@@ -298,6 +302,7 @@
 <tbody>
 <tr><td>proactive.enabled</td><td>false</td><td>全局开关</td></tr>
 <tr><td>proactive.silenceSec</td><td>180</td><td>静默阈值（秒）</td></tr>
+<tr><td>proactive.staffSilenceSec</td><td>300</td><td>管理员发言后全群暂停主动补位的秒数，0 关闭，最大 86400；全局生效，不受按群静默阈值影响</td></tr>
 <tr><td>proactive.scanSec</td><td>60</td><td>扫描间隔（秒，最小 1）</td></tr>
 <tr><td>proactive.maxPerScan</td><td>2</td><td>单群单轮最多补位人数</td></tr>
 <tr><td>welcome.enabled</td><td>false</td><td></td></tr>

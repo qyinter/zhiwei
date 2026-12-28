@@ -195,6 +195,8 @@ type Proactive struct {
 	Enabled bool `json:"enabled"`
 	// SilenceSec 提问后静默多久（无人应答）才补位
 	SilenceSec int `json:"silenceSec"`
+	// StaffSilenceSec 群主或管理员发言后，全群暂停主动补位的秒数，0 关闭。
+	StaffSilenceSec int `json:"staffSilenceSec"`
 	// ScanSec 扫描间隔
 	ScanSec int `json:"scanSec"`
 	// MaxPerScan 单次扫描每个群最多补位几人
@@ -378,7 +380,7 @@ func Defaults() All {
 			TimeoutMin:    30,
 			TimeoutAction: "decline",
 		},
-		Proactive: Proactive{SilenceSec: 180, ScanSec: 60, MaxPerScan: 2},
+		Proactive: Proactive{SilenceSec: 180, StaffSilenceSec: 300, ScanSec: 60, MaxPerScan: 2},
 		Reflect: Reflect{
 			Enabled: true, ScanMin: 5, LookbackMin: 120, SettleMin: 10, WindowMax: 60,
 			CompactHours: 1, CompactMinEntries: 10,
@@ -562,6 +564,9 @@ func Validate(a All) error {
 	pr := a.Proactive
 	if pr.SilenceSec < 0 || pr.SilenceSec > 86400 {
 		return errors.New("主动回复静默阈值需在 0~86400 秒之间")
+	}
+	if pr.StaffSilenceSec < 0 || pr.StaffSilenceSec > 86400 {
+		return errors.New("管理员发言后静默时长需在 0~86400 秒之间")
 	}
 	if pr.ScanSec < 1 || pr.ScanSec > 3600 {
 		return errors.New("主动回复扫描间隔需在 1~3600 秒之间")

@@ -24,6 +24,22 @@ func TestDefaultsValid(t *testing.T) {
 	}
 }
 
+func TestStaffSilenceSettings(t *testing.T) {
+	a := Defaults()
+	if err := json.Unmarshal([]byte(`{"silenceSec":20}`), &a.Proactive); err != nil {
+		t.Fatal(err)
+	}
+	if a.Proactive.StaffSilenceSec != 300 || a.Proactive.SilenceSec != 20 {
+		t.Fatalf("旧配置应保留原静默阈值并启用 5 分钟管理员静默：%+v", a.Proactive)
+	}
+	for _, sec := range []int{-1, 0, 300, 86400, 86401} {
+		a.Proactive.StaffSilenceSec = sec
+		if err := Validate(a); (err == nil) != (sec >= 0 && sec <= 86400) {
+			t.Errorf("管理员静默时长 %d 校验结果错误：%v", sec, err)
+		}
+	}
+}
+
 func TestWelcomePlaceholderBlocked(t *testing.T) {
 	a := Defaults()
 	a.Welcome.Enabled = true

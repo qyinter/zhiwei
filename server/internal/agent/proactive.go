@@ -88,7 +88,8 @@ func (o *Orchestrator) proactiveChat(ctx context.Context, cfg settings.All, chat
 	if !until.After(cursor) {
 		return nil
 	}
-	rows, err := o.st.UnansweredCandidates(ctx, chat, cursor, until)
+	// 先按消息时间过滤，再按人聚合，避免把静默期内的追问拼到期满后的新问题里。
+	rows, err := o.st.UnansweredCandidates(ctx, chat, cursor, until, pr.StaffSilenceSec)
 	if err != nil {
 		return err
 	}
