@@ -55,7 +55,7 @@ func TestGroupTimeline(t *testing.T) {
 	add("A1", "admin", "控制台-令牌页面", "m3", false)
 	now := time.Now().Add(time.Second)
 
-	cands, err := st.UnansweredCandidates(ctx, chat, start, now)
+	cands, err := st.UnansweredCandidates(ctx, chat, start, now, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +86,47 @@ func TestGroupTimeline(t *testing.T) {
 	}
 	if n, err := st.PruneGroupMessages(ctx, now, []store.ChatFloor{{Chat: "qqbot:G2", After: start}}); err != nil || n != 3 {
 		t.Fatalf("pruned %d %v", n, err)
+	}
+}
+
+func TestStaffSilenceWindow(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	chat := store.ChatRef{Channel: "telegram", ChatType: "group", ChatID: "G1"}
+	base := time.Now().Truncate(time.Second).Add(-time.Hour)
+	add := func(c store.ChatRef, role string, offset time.Duration) {
+		t.Helper()
+		_, err := st.Pool().Exec(ctx, `INSERT INTO group_messages
+			(channel, chat_type, chat_id, user_id, role, content, created_at)
+			VALUES ($1, $2, $3, 'U', $4, '消息', $5)`, c.Channel, c.ChatType, c.ChatID, role, base.Add(offset))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(chat, "admin", 0)
+	add(chat, "member", 2*time.Minute)
+	add(chat, "member", 5*time.Minute)
+	for _, other := range []store.ChatRef{
+		{Channel: "qqbot", ChatType: "group", ChatID: "G1"},
+		{Channel: "telegram", ChatType: "group", ChatID: "G2"},
+		{Channel: "telegram", ChatType: "guild", ChatID: "G1"},
+	} {
+		add(other, "owner", 4*time.Minute)
+	}
+	// 游标已越过管理员发言，仍需回看；同名异群的发言不延长本群静默。
+	from, until := base.Add(time.Minute), base.Add(6*time.Minute)
+	rows, err := st.UnansweredCandidates(ctx, chat, from, until, 300)
+	if err != nil || len(rows) != 1 || !rows[0].CreatedAt.Equal(base.Add(5*time.Minute)) {
+		t.Fatalf("应从到期时刻起恢复：%+v err=%v", rows, err)
+	}
+	add(chat, "owner", 7*time.Minute)
+	rows, err = st.UnansweredCandidates(ctx, chat, from, until, 300)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("截止时间后管理员已介入：%+v err=%v", rows, err)
+	}
+	rows, err = st.UnansweredCandidates(ctx, chat, from, until, 0)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("关闭后应返回原有候选：%+v err=%v", rows, err)
 	}
 }
 

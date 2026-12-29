@@ -140,12 +140,19 @@ func (s *Store) GroupChats(ctx context.Context) ([]ChatRef, error) {
 	return list, rows.Err()
 }
 
-// UnansweredCandidates 主动回复候选：(from, until] 内普通群友未 @ 机器人的消息，按时间正序。
-func (s *Store) UnansweredCandidates(ctx context.Context, c ChatRef, from, until time.Time) ([]GroupMessage, error) {
+// UnansweredCandidates 按发言时间取 (from, until] 内未点名的普通群消息。
+// 管理员可能在游标之前或候选截止时间之后介入。只取最近一次，早于 from - 静默时长的已不影响本轮。
+func (s *Store) UnansweredCandidates(ctx context.Context, c ChatRef, from, until time.Time, staffSilenceSec int) ([]GroupMessage, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+groupMsgCols+` FROM group_messages
 		WHERE channel = $1 AND chat_id = $2 AND created_at > $3 AND created_at <= $4
 			AND chat_type = $5 AND role NOT IN ('owner', 'admin') AND NOT mentioned
-		ORDER BY created_at, id`, c.Channel, c.ChatID, from, until, c.ChatType)
+			AND ($6::int = 0 OR created_at >= COALESCE((
+				SELECT created_at + $6 * interval '1 second' FROM group_messages
+				WHERE channel = $1 AND chat_id = $2 AND chat_type = $5 AND role IN ('owner', 'admin')
+					AND created_at > $3::timestamptz - $6 * interval '1 second'
+				ORDER BY created_at DESC LIMIT 1
+			), '-infinity'::timestamptz))
+		ORDER BY created_at, id`, c.Channel, c.ChatID, from, until, c.ChatType, staffSilenceSec)
 	if err != nil {
 		return nil, err
 	}

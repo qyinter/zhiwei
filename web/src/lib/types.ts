@@ -16,7 +16,15 @@ export interface LLMSettings {
   timeoutSec: number
 }
 
+export interface PromptSections {
+  identity: string
+  scope: string
+  strategy: string
+  style: string
+}
+
 export interface AgentSettings {
+  prompt: PromptSections
   extraPrompt: string
   historyLimit: number
   idleResetMin: number
@@ -72,6 +80,7 @@ export interface ModerationSettings {
 export interface ProactiveSettings {
   enabled: boolean
   silenceSec: number
+  staffSilenceSec: number
   scanSec: number
   maxPerScan: number
 }
