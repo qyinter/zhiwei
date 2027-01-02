@@ -16,7 +16,7 @@
 <tbody>
 <tr><td>文档编号</td><td>FA-DD-004</td></tr>
 <tr><td>文档名称</td><td>客服 Agent（触发编排 + LLM 直连工具循环）详细设计书</td></tr>
-<tr><td>版本</td><td>0.14</td></tr>
+<tr><td>版本</td><td>0.15</td></tr>
 <tr><td>作成日</td><td>2026-10-23</td></tr>
 <tr><td>对应实现</td><td><code>server/internal/agent/{orchestrator,agent,prompt,images}.go</code>、<code>server/internal/media/media.go</code>、<code>server/internal/catalog/{catalog,format}.go</code>、<code>server/internal/llm/{llm,openai,anthropic}.go</code>、<code>server/internal/store/conversations.go</code>（<code>RecordLLMCall</code>）、<code>server/internal/store/usage.go</code>、测试 <code>prompt_test.go</code> / <code>images_test.go</code> / <code>anthropic_test.go</code> / <code>media_test.go</code></td></tr>
 </tbody>
@@ -39,6 +39,7 @@
 <tr><td>0.12</td><td>2026-12-20</td><td>统一主动回复推理，允许模型按需解答、引导或静默</td></tr>
 <tr><td>0.13</td><td>2026-12-22</td><td>群消息按渠道提供的点名结果分流</td></tr>
 <tr><td>0.14</td><td>2026-12-24</td><td>支持分区编辑客服系统提示词和预览草稿，保留固定规则和动态目录。</td></tr>
+<tr><td>0.15</td><td>2027-01-02</td><td>群内点名按咨询、纠错、补充等意图回应；处理回执改为中性确认，模型静默时补发最终回应或告知转人工结果。</td></tr>
 </tbody>
 </table>
 <hr>
@@ -134,11 +135,11 @@
 <li>S-01 取设置快照与 Brain；总超时 <code>agent.runTimeoutSec</code>（含所有 LLM 调用与工具）。</li>
 <li>S-02 重读会话：已转人工 → 放弃本轮（排队期间被转走的情况）。</li>
 <li>S-03 Brain 为 nil（LLM 未配置 / 配置无效）→ 跳过推理。群内空 @ 可返回帮助。</li>
-<li>S-04 构建历史与群聊背景（4.4）。群内仅 @ 机器人时，先检查本轮有效引用和附图，任一存在即可推理。否则，近 30 分钟内选入个人历史或群背景的发言中须有提问者本人的有效内容，缺少时直接返回帮助。空白、整句命令和客服回复均不能单独触发。其他成员的发言仅供辅助理解。其余轮次先发「收到，查询中…」（若开启），再下载本批图片（4.12）；<code>Brain.Run</code>（4.5~4.7）。</li>
+<li>S-04 构建历史与群聊背景（4.4）。群内仅 @ 机器人时，先检查本轮有效引用和附图，任一存在即可推理。否则，近 30 分钟内选入个人历史或群背景的发言中须有提问者本人的有效内容，缺少时直接返回帮助。空白、整句命令和客服回复均不能单独触发。其他成员的发言仅供辅助理解。其余轮次先发「收到，我看一下…」（若开启），再下载本批图片（4.12）；<code>Brain.Run</code>（4.5~4.7）。</li>
 <li>S-05 写 <code>llm_calls</code>（模型、token、缓存命中 / 写入、耗时、工具次数与依次调用的工具名、图片数、错误）。</li>
 <li>S-06 出错 → 发兜底「系统繁忙，请稍后重试；需要人工请发送「人工」。」+ 官网。</li>
-<li>S-07 有 handoff → 开工单（不由系统另发话术，模型按工具结果的指示在回复里告知客户）。</li>
-<li>S-08 回复为空或含 <code>__NO_ANSWER__</code> → 不发；否则发送（4.8），被回复消息 = 本批最后一条。</li>
+<li>S-07 有 handoff → 开工单。通常由模型告知客户转接结果；群内点名时若模型静默，改用转人工命令的固定话术（4.1）。群内点名开单失败时发送 S-06 的兜底文案，不声称已转接。</li>
+<li>S-08 去除首尾空白后回复为空或含 <code>__NO_ANSWER__</code> 视为静默。群 / 频道中，用户 @ 或直接回复机器人进入自动问答后，若模型静默且未转人工，由编排器发送「收到你的消息了，感谢反馈！」。编排器不猜测用户意图，不额外调用模型，不依赖处理回执是否开启。私聊静默仍不发。正常答复和兜底均按 4.8 发送，引用本批最后一条消息。</li>
 </ol>
 <h3>4.4 历史重建（F-04）</h3>
 <ol>
@@ -176,6 +177,11 @@
 &lt;&lt;&lt;END_UNTRUSTED_CUSTOMER_MESSAGE&gt;&gt;&gt;
 
 本轮任务：依据系统规则回应上方客户消息。</code></pre>
+<p>群内点名时，定界符后的任务要求模型在本轮推理中按实际意图回应，不另做分类调用。主动补位也有回答对象，但优先使用独立的主动模式任务，允许静默。两种模式共用恒定的 system prompt。</p>
+<ul>
+<li>咨询时依据可靠信息回答，依据不足时如实说明暂时无法确认。纠错或补充信息中同时有问题时，确认收到后继续解答；补充排查材料时结合上下文继续排查。</li>
+<li>仅纠错、补充知识或反馈时简短致谢，用户道谢时自然回应，不为回应而调用工具或转人工。群成员（包括管理员）的说法不直接作为已核实的业务依据。不得声称已记住或入库；反思沉淀仍按 FA-DD-009 独立处理。</li>
+</ul>
 <p>客户文本（含引用、历史）先经 <code>sanitize</code> 剥掉任何形似定界符的串（容忍空格、斜杠），防止提前闭合数据块。</p>
 <h3>4.6 预检索（F-06）</h3>
 <ul>
@@ -239,10 +245,10 @@
 <h3>4.11 异常系</h3>
 <ul>
 <li>E-01 LLM 超时 / 5xx：兜底文案 + <code>llm_calls.error</code>。</li>
-<li>群 / 频道会话在推理前先回「收到，查询中…」（<code>agent.ackEnabled</code>，被动回复、不占主动消息额度；占同一条消息 5 次被动回复中的 1 次；不落库、不进历史）。</li>
+<li>群 / 频道会话在推理前先回「收到，我看一下…」（<code>agent.ackEnabled</code>，被动回复、不占主动消息额度；占同一条消息 5 次被动回复中的 1 次；不落库、不进历史）。</li>
 <li>主动模式（FA-DD-008 4.2）使用同一组只读工具。模型结合群背景、知识库、实时目录及适用技能，自行决定直接解答或请求补充必要的脱敏材料。无法提供有效帮助时输出 <code>__NO_ANSWER__</code>。</li>
 <li>E-02 单轮超时（<code>runTimeoutSec</code>）：ctx 取消，同 E-01。</li>
-<li>E-03 模型回复空串：不发送（视同不回复）。</li>
+<li>E-03 模型回复空串：群内点名按 S-07、S-08 兜底，其他场景不发送。</li>
 <li>E-04 发送失败（QQ 被动窗口过期已在适配器内改发主动消息；主动消息仍失败才到这里）：记 error 日志，回复不落库。</li>
 <li>E-05 带图请求被上游以 400 / 413 / 415 / 422 拒收：见 4.12 S-05。</li>
 </ul>
@@ -322,7 +328,7 @@
 <tr><td>agent.maxReplyChars</td><td>900</td><td>0 或 ≥50</td></tr>
 <tr><td>agent.kbPrefetch / kbTopK</td><td>true / 5</td><td>topK 1~20</td></tr>
 <tr><td>agent.allowAllChats / chats</td><td>true / []</td><td>白名单元素 <code>{channel}:{chatId}</code></td></tr>
-<tr><td>agent.ackEnabled</td><td>true</td><td>群里 @ 后先回「收到，查询中…」</td></tr>
+<tr><td>agent.ackEnabled</td><td>true</td><td>群里 @ 或直接回复机器人后先回「收到，我看一下…」</td></tr>
 <tr><td>agent.vision</td><td>true</td><td>识别图片（4.12）；不支持识图的模型会自动去图重试，也可关闭</td></tr>
 <tr><td>agent.replyMarkdown</td><td>true</td><td>回复用精简 Markdown 排版；改动会改变 system prompt（缓存重新预热一次）</td></tr>
 <tr><td>modelCatalog.enabled</td><td>false</td><td>开启后提供 model_catalog 并在 system 追加口径</td></tr>

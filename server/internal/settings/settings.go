@@ -92,7 +92,7 @@ type Agent struct {
 	// AllowAllChats false 时只响应 Chats 白名单内的群（私聊不受限）
 	AllowAllChats bool     `json:"allowAllChats"`
 	Chats         []string `json:"chats"`
-	// AckEnabled 群里被 @ 后先回一句「收到，查询中…」再推理。走被动回复，不占主动消息额度，
+	// AckEnabled 群里被 @ 后先回一句「收到，我看一下…」再推理。走被动回复，不占主动消息额度，
 	// 但占同一条消息 5 次被动回复中的 1 次
 	AckEnabled bool `json:"ackEnabled"`
 	// ReplyMarkdown 机器人回复用精简 Markdown 排版：QQ 群聊 / 单聊发 Markdown 消息，Telegram 转 HTML，
