@@ -54,7 +54,7 @@ func TestRenderPlain(t *testing.T) {
 	if got := RenderPlain(sample); got != want {
 		t.Fatalf("RenderPlain:\n%s\n--- want ---\n%s", got, want)
 	}
-	if got := RenderPlain("收到，查询中…"); got != "收到，查询中…" {
+	if got := RenderPlain("收到，我看一下…"); got != "收到，我看一下…" {
 		t.Fatalf("纯文本应原样：%q", got)
 	}
 }

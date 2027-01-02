@@ -45,6 +45,21 @@ func TestSystemPromptStable(t *testing.T) {
 	}
 }
 
+func TestGroupReplyTask(t *testing.T) {
+	in := RunInput{Target: groupAnswerTarget{UserID: "A"}, Texts: []string{"如何开通服务"}}
+	_, task, _ := strings.Cut(userPrompt(nil, in, ""), closeUser)
+	for _, part := range []string{"不得静默", "暂时无法确认", "纠正错误", "补充知识", "致谢", "不要声称已经完成知识更新", "继续回答"} {
+		if !strings.Contains(task, part) {
+			t.Errorf("群内点名任务缺少 %q：%s", part, task)
+		}
+	}
+	in.Proactive = true
+	_, task, _ = strings.Cut(userPrompt(nil, in, ""), closeUser)
+	if !strings.Contains(task, NoAnswer) || strings.Contains(task, "不得静默") || strings.Contains(task, "本轮任务（群内点名）") {
+		t.Fatalf("主动补位虽有回答对象，仍应允许静默：%s", task)
+	}
+}
+
 func TestPromptSections(t *testing.T) {
 	cfg := settings.Defaults()
 	cfg.Brand = settings.Brand{Name: "知微", Description: "客服。"}
@@ -64,7 +79,8 @@ func TestPromptSections(t *testing.T) {
 			t.Fatal("预览与实际客服提示词不一致")
 		}
 		for _, part := range []string{"我是知微的向导。", "知微：客服。", "只答安装问题", "先确认版本", "使用短句",
-			openUser, "kb_search", "transfer_to_human", NoAnswer, "【保密】", "model_catalog", "pricing：价格说明", "保留旧口径"} {
+			openUser, "kb_search", "transfer_to_human", NoAnswer, "【保密】", "model_catalog", "pricing：价格说明", "保留旧口径",
+			"群内点名不一定是提问", "不能直接当作已核实的业务依据", "不必查库", "不得声称已学习", "用户道谢时自然回应"} {
 			if !strings.Contains(got, part) {
 				t.Errorf("提示词缺少 %q", part)
 			}

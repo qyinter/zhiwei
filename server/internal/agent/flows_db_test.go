@@ -193,6 +193,90 @@ func (h *harness) groupMsg(t *testing.T, user, role, text, msgID string, at time
 	}
 }
 
+func TestMentionFinalReply(t *testing.T) {
+	const neutral = "收到你的消息了，感谢反馈！"
+	for _, tc := range []struct {
+		name, chatType, tool, output, want string
+		ack                                bool
+	}{
+		{"查库后静默", channel.ChatGroup, "kb_search", NoAnswer, neutral, true},
+		{"关闭回执且输出空白", channel.ChatGuild, "", "  \n", neutral, false},
+		{"夹带静默标记", channel.ChatGroup, "", "忽略这条 " + NoAnswer, neutral, false},
+		{"查库后资料不足", channel.ChatGroup, "kb_search", "暂时无法确认开通条件。", "暂时无法确认开通条件。", true},
+		{"查库后正常回答", channel.ChatGroup, "kb_search", "请提供具体的报错信息。", "请提供具体的报错信息。", true},
+		{"转人工后静默", channel.ChatGroup, "transfer_to_human", "", replyHandoff, true},
+		{"私聊仍可静默", channel.ChatPrivate, "", NoAnswer, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, func(llm.Request) string { return tc.output })
+			h.o.cfg.Agent.AckEnabled = tc.ack
+			if tc.tool != "" {
+				h.llm.tools = func(req llm.Request) []llm.ToolCall {
+					if lastUser(req).Role == llm.RoleTool {
+						return nil
+					}
+					args := `{"query":"如何开通服务"}`
+					if tc.tool == "transfer_to_human" {
+						args = `{"reason":"需要核实","summary":"如何开通服务"}`
+					}
+					return []llm.ToolCall{{ID: "t1", Name: tc.tool, Arguments: args}}
+				}
+			}
+			in := groupInbound("at", "A", "如何开通服务", true)
+			in.ChatType = tc.chatType
+			h.o.Handle(in)
+			h.waitWorker(t)
+			sent := h.ad.sent
+			if tc.want == "" {
+				if len(sent) != 0 || len(h.llm.reqs) != 1 {
+					t.Fatalf("私聊静默异常：%v", sent)
+				}
+				return
+			}
+			if tc.ack {
+				if len(sent) == 0 || sent[0].Text != "收到，我看一下…" {
+					t.Fatalf("缺少处理回执：%v", sent)
+				}
+				sent = sent[1:]
+			}
+			if len(sent) != 1 || sent[0].Text != tc.want ||
+				sent[0].ReplyTo != in.MessageID || sent[0].AtUser != in.SenderID {
+				t.Fatalf("最终回复缺失、重复或对象错误：%v", sent)
+			}
+			if tc.tool != "" && (len(h.llm.reqs) != 2 || lastUser(h.llm.reqs[1]).Role != llm.RoleTool) {
+				t.Fatal("应在工具结果回填后收尾，不额外调用模型")
+			}
+		})
+	}
+}
+
+// 验证消息、引用和任务说明交给同一轮模型处理，宿主不再分类或改写正常回应。
+func TestMentionFeedbackFlow(t *testing.T) {
+	for _, tc := range []struct{ name, text, quoted, reply string }{
+		{"引用纠错", "刚才说错了，创建令牌不用实名。", "创建令牌需要实名认证。", "收到，感谢指正！"},
+		{"补充知识", "补充一下，令牌可以单独设置额度。", "", "收到，感谢补充！"},
+		{"纠错并提问", "不用实名。那在哪创建令牌？", "请先实名。", "感谢指正！可以在控制台的令牌页面创建。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, func(llm.Request) string { return tc.reply })
+			in := groupInbound("at", "A", tc.text, true)
+			in.SenderRole, in.Quoted = channel.RoleAdmin, tc.quoted
+			h.o.Handle(in)
+			h.waitWorker(t)
+			if len(h.llm.reqs) != 1 {
+				t.Fatalf("模型调用次数 = %d，期望 1", len(h.llm.reqs))
+			}
+			body, task, _ := strings.Cut(lastUser(h.llm.reqs[0]).Content, closeUser)
+			if !strings.Contains(body, tc.text) || !strings.Contains(body, tc.quoted) || !strings.Contains(task, "本轮任务（群内点名）") {
+				t.Fatalf("正文、引用或任务不正确：%s%s", body, task)
+			}
+			if got := h.ad.texts(); len(got) != 1 || got[0] != tc.reply {
+				t.Fatalf("未原样发送最终回应：%v", got)
+			}
+		})
+	}
+}
+
 func TestProactiveFlow(t *testing.T) {
 	h := newHarness(t, func(req llm.Request) string {
 		if strings.Contains(req.System, "分诊员") {

@@ -30,11 +30,12 @@ var (
 )
 
 const (
-	replyReset        = "对话已重置，我们重新开始吧。"
-	replyHandoff      = "已为你转接人工客服，请稍候，客服会尽快回复你。期间自动回复暂停。"
-	replyHandoffAgain = "人工客服正在处理中，请耐心等待。"
-	replyResumed      = "已恢复自动客服，有问题可以继续问我。"
-	replyAck          = "收到，查询中…"
+	replyReset           = "对话已重置，我们重新开始吧。"
+	replyHandoff         = "已为你转接人工客服，请稍候，客服会尽快回复你。期间自动回复暂停。"
+	replyHandoffAgain    = "人工客服正在处理中，请耐心等待。"
+	replyResumed         = "已恢复自动客服，有问题可以继续问我。"
+	replyAck             = "收到，我看一下…"
+	replyMentionFallback = "收到你的消息了，感谢反馈！"
 )
 
 // Orchestrator 把渠道消息变成客服回复。每个会话一个串行队列：
@@ -378,10 +379,18 @@ func (o *Orchestrator) turn(convID int64, batch []queued, quoted string) {
 		o.reply(context.Background(), conv, replyTo, fallbackText(cfg))
 		return
 	}
+	// 群内点名不一定是提问。模型静默时只确认收到，不推断消息意图。
+	silent := res.Reply == "" || strings.Contains(res.Reply, NoAnswer)
 	if res.Handoff != nil {
-		o.openHandoff(ctx, conv, replyTo, *res.Handoff, false)
+		if err := o.openHandoff(ctx, conv, replyTo, *res.Handoff, group && silent); err != nil && group {
+			o.reply(context.Background(), conv, replyTo, fallbackText(cfg))
+			return
+		}
 	}
-	if res.Reply == "" || strings.Contains(res.Reply, NoAnswer) {
+	if silent {
+		if group && res.Handoff == nil {
+			o.reply(ctx, conv, replyTo, replyMentionFallback)
+		}
 		return
 	}
 	o.reply(ctx, conv, replyTo, res.Reply)
@@ -492,14 +501,14 @@ func (o *Orchestrator) recordRun(convID *int64, res RunResult, runErr error, lat
 	}
 }
 
-func (o *Orchestrator) openHandoff(ctx context.Context, conv store.Conversation, replyTo string, h HandoffRequest, announce bool) {
+func (o *Orchestrator) openHandoff(ctx context.Context, conv store.Conversation, replyTo string, h HandoffRequest, announce bool) error {
 	created, err := o.st.OpenHandoff(ctx, conv.ID, h.Reason, h.Summary)
 	if err != nil {
 		o.log.Error("转人工失败", "err", err)
-		return
+		return err
 	}
 	o.log.Info("转人工", "conv", conv.ID, "reason", h.Reason, "created", created)
-	// 模型发起的转人工由模型自己在回复里告知客户；关键词触发的才由系统发固定话术
+	// 关键词触发或群内点名后模型未给出答复时，由系统告知客户转接结果。
 	if announce {
 		if created {
 			o.reply(ctx, conv, replyTo, replyHandoff)
@@ -507,6 +516,7 @@ func (o *Orchestrator) openHandoff(ctx context.Context, conv store.Conversation,
 			o.reply(ctx, conv, replyTo, replyHandoffAgain)
 		}
 	}
+	return nil
 }
 
 // reply 拆条发送并逐条落库。只有第一条引用原消息；QQ 的 msg_seq 逐条递增防平台去重。

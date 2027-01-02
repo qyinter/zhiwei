@@ -274,7 +274,7 @@ export function AgentForm({ value, onChange, brand, catalogEnabled }: FormProps<
         </Field>
       </div>
       <div className="grid gap-3 rounded-xl border bg-muted/40 p-4">
-        <ToggleRow label="@ 后先回「收到，查询中…」" hint="群里推理要几秒到几十秒，先回一句让用户知道机器人接到了。走被动回复，不占主动消息额度（占同一条消息 5 次回复中的 1 次）" checked={value.ackEnabled} onChange={(ackEnabled) => set({ ackEnabled })} />
+        <ToggleRow label="@ 后先回「收到，我看一下…」" hint="群里有人 @ 或直接回复机器人时，先确认收到消息，再根据内容回应。回执不进入会话历史，不占主动消息额度（占同一条消息 5 次被动回复中的 1 次）" checked={value.ackEnabled} onChange={(ackEnabled) => set({ ackEnabled })} />
         <ToggleRow
           label="回复使用 Markdown 排版"
           hint="重点加粗、步骤列表、命令放代码块。QQ 群聊 / 单聊发 Markdown 消息（不支持代码，代码块显示为引用），Telegram 转为富文本；关闭则要求模型只写纯文本"
